@@ -2845,7 +2845,7 @@ def analisa_teknikal_mini_swing(
         sw_lolos, sw_gagal = [], []
         dist_ema50_pct = ((c4[-1] - ema50_4h) / ema50_4h * 100.0) if ema50_4h > 0 else 0.0
         slope_ema50_pct = ((ema50_4h - ema50_4h_prev4) / ema50_4h_prev4 * 100.0) if ema50_4h_prev4 > 0 else 0.0
-        (sw_lolos if atr_ok else sw_gagal).append(f"ATR4H:{atr_4h_pct*100:.1f}%(Target:1.3-4.5%)")
+        (sw_lolos if atr_ok else sw_gagal).append(f"ATR4H:{atr_4h_pct*100:.2f}%(Target:1.30-4.50%)")
         (sw_lolos if tidak_breakdown_besar else sw_gagal).append(f"Vol4H:{vol_ratio_4h:.1f}x(AntiDump<1.8x)")
 
         if rezim == "SIDEWAYS":
@@ -2937,7 +2937,12 @@ def analisa_teknikal_mini_swing(
                 kand_res_sw.append((dc_hi_4h, "DC4H", 1))
                 kand_res_sw.append((bb_up_4h, "BB4H", 1))
                 if ema50_4h > harga_bid:
-                    kand_res_sw.append((ema50_4h, "EMA50_4H", 1))
+                    ema50_bertemu_res = any(
+                        abs(float(p_r) - ema50_4h) / max(1e-9, ema50_4h) <= 0.0060
+                        for p_r, _, _ in kand_res_sw
+                    )
+                    if ema50_bertemu_res:
+                        kand_res_sw.append((ema50_4h, "EMA50_4H", 1))
                 res_raw_sw, res_label_4h, res_touches_4h = deteksi_resisten_terdekat(
                     harga_bid, kand_res_sw, min_dist_pct=0.0040, cluster_pct=0.0060, hanya_zona_kuat=False
                 )
