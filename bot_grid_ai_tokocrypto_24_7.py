@@ -56,7 +56,7 @@ GRID_4H_SLOW_BLEED_EMA50_PCT = 0.040   # Veto slow-bleed jika downtrend 3 candle
 GRID_MAX_RSI_M5_ENTRY = 58.0           # Batas atas RSI 5M (Wilder) saat 4H Hijau (anti beli pucuk)
 GRID_MAX_RSI_M5_YELLOW = 52.0          # Batas atas RSI 5M (Wilder) saat 4H Kuning
 GRID_MAX_DIST_EMA20_15M_PCT = 0.0080   # Harga maksimal +0.80% di atas EMA20 15M agar entry dekat area value
-GRID_MIN_ATR_15M_PCT = 0.0035          # Syarat volatilitas minimal 15M agar rentang cukup melibas fee ~0.43%
+GRID_MIN_ATR_15M_PCT = 0.0012          # Syarat volatilitas minimal 15M (selaras volatilitas normal BTC Indodax)
 GRID_WAIT_B1_TIMEOUT_MIN = 45.0        # Batas tunggu antrean awal b1 sebelum dibatalkan jika belum terjemput
 GRID_MEMORY_RETENTION_HOURS = 744.0    # Log riwayat siklus Grid disimpan 1 bulan penuh (31 hari / 744 jam)
 MAX_GRID_MEMORY_ITEMS = 250            # Maksimal menyimpan 250 riwayat siklus Grid dalam 1 bulan
@@ -83,7 +83,7 @@ MAX_SWING_CAPITAL_IDR = float(os.getenv("MAX_SWING_CAPITAL_IDR", "100000"))
 # ==============================================================================
 # KONFIGURASI SISTEM MINI SWING DETERMINISTIK INDODAX (BLUEPRINT PMK 50/2025 + CFX)
 # ==============================================================================
-SWING_ALLOWED_COINS = {"ETH", "SOL", "XRP"}
+SWING_ALLOWED_COINS = {"ETH", "SOL", "XRP", "BNB", "ADA"}
 
 SWING_FEE_BUY_MAKER = FEE_BUY_MAKER_PCT
 SWING_FEE_SELL_MAKER = FEE_SELL_MAKER_PCT
@@ -143,7 +143,9 @@ WATCHLIST_COINS = {
     "BTC":  {"v2_symbol": "BTCIDR",  "indodax_key": "btc_idr",  "step_decimals": 6, "price_step": 1000},
     "ETH":  {"v2_symbol": "ETHIDR",  "indodax_key": "eth_idr",  "step_decimals": 5, "price_step": 1000},
     "SOL":  {"v2_symbol": "SOLIDR",  "indodax_key": "sol_idr",  "step_decimals": 4, "price_step": 1},
-    "XRP":  {"v2_symbol": "XRPIDR",  "indodax_key": "xrp_idr",  "step_decimals": 2, "price_step": 1}
+    "XRP":  {"v2_symbol": "XRPIDR",  "indodax_key": "xrp_idr",  "step_decimals": 2, "price_step": 1},
+    "BNB":  {"v2_symbol": "BNBIDR",  "indodax_key": "bnb_idr",  "step_decimals": 5, "price_step": 1000},
+    "ADA":  {"v2_symbol": "ADAIDR",  "indodax_key": "ada_idr",  "step_decimals": 2, "price_step": 1}
 }
 
 STATE_FILE = "bot_state_tokocrypto.json"
@@ -2137,14 +2139,13 @@ def analisa_teknikal_lengkap_pasar(harga_idr_map):
                 kand_res_grid.append((pv, "PIV1H", 1))
             for pv in cari_pivot_highs(h4_closed[-60:], left=2, right=2):
                 kand_res_grid.append((pv, "PIV4H", 2))
-            if len(h1_closed) >= 20:
-                kand_res_grid.append((max(h1_closed[-20:]), "DC1H", 1))
             if float(h4["ema50"]) > harga_bid:
-                kand_res_grid.append((float(h4["ema50"]), "EMA50_4H", 1))
+                kand_res_grid.append((float(h4["ema50"]), "EMA50_4H", 2))
 
             res_raw, res_info_label, _ = deteksi_resisten_terdekat(
-                harga_bid, kand_res_grid, min_dist_pct=0.0020, cluster_pct=0.0040, hanya_zona_kuat=False
+                harga_bid, kand_res_grid, min_dist_pct=0.0020, cluster_pct=0.0040, hanya_zona_kuat=True
             )
+
             if res_raw > 0:
                 res_terdekat_idr = bulatkan_harga_indodax(coin, res_raw)
                 tp_front_run_idr = bulatkan_harga_indodax(coin, res_terdekat_idr * (1.0 - GRID_RES_FRONT_RUN_PCT))
@@ -2729,14 +2730,25 @@ def analisa_teknikal_mini_swing(
         setup_label = "WAIT"
         alasan_wait = "OK"
         low_3bar_4h = min(l4[-3:])
+
+        # Parameter bersama (didefinisikan di luar if agar sinkron 100% dgn log sw_lolos/sw_gagal)
+        btc_tidak_crash = (btc_4h_chg > -0.015) and not (c4h_b[-1] < c4h_b[-2] < c4h_b[-3] and btc_4h_chg < -0.010)
+        if adx_4h_b < 20.0:
+            btc_sideways_up_ok = btc_tidak_crash and (c4h_b[-1] >= ema50_4h_b * 0.980)
+        else:
+            btc_sideways_up_ok = btc_tidak_crash and (c4h_b[-1] >= ema50_4h_b * 0.985) and (pdi_4h_b >= mdi_4h_b * 0.85)
+
+        max_pb_dist_pct = min(0.024, max(0.018, 0.85 * atr_4h_pct))
+        ref_mid_4h = max(ema20_4h, bb_mid_4h)
+
         if boleh_scan_semua and (coin not in koin_watch_set) and atr_ok:
             if rezim == "BULLISH":
                 pullback_zona = (
-                    (low_3bar_4h <= ema20_4h * 1.008)
+                    (low_3bar_4h <= ema20_4h * 1.010)
                     and (c4[-1] >= ema50_4h * 0.995)
-                    and (c4[-1] <= ema20_4h * 1.015)
+                    and (c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct))
                 )
-                if (c4[-1] > ema50_4h) and rs_info["above_ema20"] and pullback_zona and (38.0 <= rsi_4h <= 58.0):
+                if (c4[-1] > ema50_4h) and rs_info["above_ema20"] and pullback_zona and (38.0 <= rsi_4h <= 60.0):
                     setup_4h_ok = True
                     setup_label = "BULL_PULLBACK"
                 else:
@@ -2747,46 +2759,47 @@ def analisa_teknikal_mini_swing(
                     elif not pullback_zona:
                         alasan_wait = "LuarZonaPB"
                     else:
-                        alasan_wait = f"RSI4H({rsi_4h:.1f})!=38-58"
+                        alasan_wait = f"RSI4H({rsi_4h:.1f})!=38-60"
             elif rezim == "SIDEWAYS":
-                btc_sideways_up_ok = (c4h_b[-1] >= ema50_4h_b * 0.985) and (pdi_4h_b >= mdi_4h_b * 0.85)
+                tidak_breakdown_besar = not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80)
+
+                # JALUR 1: SIDEWAYS-UP PULLBACK (Bug >EMA50 diperbaiki, konsisten >= -1.50% EMA50)
                 bias_uptrend_4h = (
                     btc_sideways_up_ok
                     and (c4[-1] >= ema50_4h * 0.985)
                     and ema50_4h_stabil_naik
                     and (higher_low_4h or rs_info["above_ema20"])
                 )
-                tidak_breakdown_besar = not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80)
-
-                sentuh_support = (low_3bar_4h <= bb_lo_4h * 1.008) or (low_3bar_4h <= dc_lo_4h * 1.008)
-                rsi_oversold_3bar = any((r is not None and r < 38.0) for r in rsi_4h_s[-3:]) and (rsi_4h < 45.0)
-                jalur_support_up = sentuh_support and (c4[-1] <= bb_mid_4h) and rsi_oversold_3bar
-
                 pullback_mid = (
-                    (c4[-1] > ema50_4h)
-                    and (low_3bar_4h <= max(ema20_4h, bb_mid_4h) * 1.008)
-                    and (c4[-1] <= max(ema20_4h, bb_mid_4h) * 1.015)
-                    and (38.0 <= rsi_4h <= 56.0)
+                    bias_uptrend_4h
+                    and (low_3bar_4h <= ref_mid_4h * 1.010)
+                    and (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct))
+                    and (38.0 <= rsi_4h <= 60.0)
                     and rs_info["above_ema20"]
                 )
 
-                if bias_uptrend_4h and tidak_breakdown_besar and (jalur_support_up or pullback_mid):
+                # JALUR 2: SIDEWAYS RANGE BOUNCE (Bebas dr syarat >= EMA50, aktif saat oversold dekat support)
+                sentuh_support = (low_3bar_4h <= bb_lo_4h * 1.010) or (low_3bar_4h <= dc_lo_4h * 1.010)
+                rsi_oversold_3bar = any((r is not None and r < 38.0) for r in rsi_4h_s[-3:]) and (rsi_4h < 46.0)
+                jalur_support_up = btc_tidak_crash and sentuh_support and (c4[-1] <= bb_mid_4h) and rsi_oversold_3bar
+
+                if tidak_breakdown_besar and (pullback_mid or jalur_support_up):
                     setup_4h_ok = True
-                    setup_label = "SIDEWAYS_UP_PULLBACK" if pullback_mid else "SIDEWAYS_UP_REV"
+                    setup_label = "SIDEWAYS_UP_PULLBACK" if pullback_mid else "SIDEWAYS_RANGE_BOUNCE"
                 else:
-                    if not btc_sideways_up_ok:
+                    if not tidak_breakdown_besar:
+                        alasan_wait = "VolDump4H"
+                    elif not btc_sideways_up_ok and not jalur_support_up:
                         alasan_wait = "BTC4H_Lemah"
                     elif c4[-1] < ema50_4h * 0.985:
-                        alasan_wait = "Alt4H<EMA50"
+                        alasan_wait = "Alt4H<EMA50&NoSup"
                     elif not ema50_4h_stabil_naik:
                         alasan_wait = "EMA50_Turun"
                     elif not (higher_low_4h or rs_info["above_ema20"]):
                         alasan_wait = "NoHL&RS"
-                    elif not tidak_breakdown_besar:
-                        alasan_wait = "VolDump4H"
-                    elif not rs_info["above_ema20"] and not jalur_support_up:
+                    elif not rs_info["above_ema20"]:
                         alasan_wait = "RS_Lemah&NoSup"
-                    elif not (38.0 <= rsi_4h <= 56.0) and not jalur_support_up:
+                    elif not (38.0 <= rsi_4h <= 60.0):
                         alasan_wait = f"RSI4H({rsi_4h:.1f})_Luar"
                     else:
                         alasan_wait = "LuarZonaPB/Sup"
@@ -2805,25 +2818,26 @@ def analisa_teknikal_mini_swing(
         (sw_lolos if atr_ok else sw_gagal).append(f"ATR4H:{atr_4h_pct*100:.1f}%(Target:1.3-4.5%)")
 
         if rezim == "SIDEWAYS":
-            btc_sw_ok = (c4h_b[-1] >= ema50_4h_b * 0.985) and (pdi_4h_b >= mdi_4h_b * 0.85)
-            (sw_lolos if btc_sw_ok else sw_gagal).append(f"BTC4H:{'OK' if btc_sw_ok else 'Lemah'}")
+            (sw_lolos if btc_sideways_up_ok else sw_gagal).append(f"BTC4H:{'OK' if btc_sideways_up_ok else 'Lemah'}")
             (sw_lolos if dist_ema50_pct >= -1.50 else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:-1.50%)")
             (sw_lolos if ema50_4h_stabil_naik else sw_gagal).append(f"ArahEMA50:{slope_ema50_pct:+.2f}%(Min:-0.30%)")
             (sw_lolos if (higher_low_4h or rs_info["above_ema20"]) else sw_gagal).append("Struktur:HL/RS")
             (sw_lolos if not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80) else sw_gagal).append(f"Vol4H:{vol_ratio_4h:.1f}x(AntiDump<1.8x)")
             (sw_lolos if rs_info["above_ema20"] else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if rs_info['above_ema20'] else 'Lemah'}(Target:>EMA20)")
-            (sw_lolos if (38.0 <= rsi_4h <= 56.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-56)")
-            ref_mid_4h = max(ema20_4h, bb_mid_4h)
+            (sw_lolos if (38.0 <= rsi_4h <= 60.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
             dist_mid_pct = ((c4[-1] - ref_mid_4h) / ref_mid_4h * 100.0) if ref_mid_4h > 0 else 0.0
-            zona_pb_ok = (low_3bar_4h <= ref_mid_4h * 1.008) and (c4[-1] <= ref_mid_4h * 1.015)
-            (sw_lolos if zona_pb_ok else sw_gagal).append(f"JarakPB:{dist_mid_pct:+.2f}%(Max:+1.50%)")
+            zona_pb_ok = (low_3bar_4h <= ref_mid_4h * 1.010) and (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct))
+            (sw_lolos if zona_pb_ok else sw_gagal).append(f"JarakPB:{dist_mid_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
         elif rezim == "BULLISH":
             (sw_lolos if c4[-1] > ema50_4h else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:>0%)")
             (sw_lolos if rs_info["above_ema20"] else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if rs_info['above_ema20'] else 'Lemah'}(Target:>EMA20)")
-            (sw_lolos if (38.0 <= rsi_4h <= 58.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-58)")
+            (sw_lolos if (38.0 <= rsi_4h <= 60.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
             dist_ema20_pct = ((c4[-1] - ema20_4h) / ema20_4h * 100.0) if ema20_4h > 0 else 0.0
-            zona_bull_ok = (low_3bar_4h <= ema20_4h * 1.008) and (c4[-1] <= ema20_4h * 1.015)
-            (sw_lolos if zona_bull_ok else sw_gagal).append(f"JarakEMA20:{dist_ema20_pct:+.2f}%(Max:+1.50%)")
+            zona_bull_ok = (low_3bar_4h <= ema20_4h * 1.010) and (c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct))
+            (sw_lolos if zona_bull_ok else sw_gagal).append(f"JarakEMA20:{dist_ema20_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
+
+        if (not setup_4h_ok) and (not sw_gagal):
+            sw_gagal.append(f"Alasan:{alasan_wait}")
 
         trig_30m = {"ok": False, "skor": 0, "rsi": 50.0, "vol_ratio": 0.0}
         trig_15m = {"ok": False, "skor": 0, "rsi": 50.0, "vol_ratio": 0.0}
