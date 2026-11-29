@@ -115,7 +115,7 @@ SWING_MAX_SLOTS_BULLISH = 2
 SWING_MAX_SLOTS_SIDEWAYS = 1           # Sideways fokus 1 altcoin terbaik saja (redam risiko korelasi)
 SWING_MAX_SLOTS_BEARISH = 0            # Blokir total entry Mini Swing baru saat rezim BEARISH_DOWN
 
-SWING_MAX_SPREAD_PCT = 0.0030          # Dilonggarkan ke 0.30% (aman karena entry MOC di Bid)
+SWING_MAX_SPREAD_PCT = 0.0065          # Dilonggarkan ke 0.65% (aman krn entry MOC di Bid, anti-blokir saat mulai naik)
 SWING_MIN_OBP = 0.50                   # Jadi penambah skor & ranking (bukan pemblokir mutlak)
 SWING_MIN_CONFIRM_SCORE = 3            # Cadangan kompatibilitas (sistem utama memakai Confluence Score 10 Poin)
 SWING_GRADE_A_MIN_SCORE = 8            # Grade A: >= 8/10 poin (risiko normal 1.00x, cap 50%)
@@ -2933,17 +2933,10 @@ def analisa_teknikal_mini_swing(
                     harga_bid, kand_res_sw, min_dist_pct=0.0040, cluster_pct=0.0060, hanya_zona_kuat=True
                 )
             else:
-                for pv in cari_pivot_highs(h4[-80:], left=2, right=2):
+                for pv in cari_pivot_highs(h4[-100:], left=4, right=4):
                     kand_res_sw.append((pv, "PIV4H", 1))
                 kand_res_sw.append((dc_hi_4h, "DC4H", 1))
                 kand_res_sw.append((bb_up_4h, "BB4H", 1))
-                if ema50_4h > harga_bid:
-                    ema50_bertemu_res = any(
-                        abs(float(p_r) - ema50_4h) / max(1e-9, ema50_4h) <= 0.0060
-                        for p_r, _, _ in kand_res_sw
-                    )
-                    if ema50_bertemu_res:
-                        kand_res_sw.append((ema50_4h, "EMA50_4H", 1))
                 res_raw_sw, res_label_4h, res_touches_4h = deteksi_resisten_terdekat(
                     harga_bid, kand_res_sw, min_dist_pct=0.0040, cluster_pct=0.0060, hanya_zona_kuat=False
                 )
