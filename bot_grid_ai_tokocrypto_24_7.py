@@ -2107,7 +2107,7 @@ def analisa_teknikal_lengkap_pasar(harga_idr_map):
                 and tidak_pucuk
                 and (not candle_jatuh_beruntun)
             )
-            struktur_ok = m15_aman and h1_aman
+            struktur_ok = m15_aman and (h1["rezim"] != "DOWNTREND")
         elif lampu_4h == "KUNING":
             step_atr = atr_1h_pct * GRID_ATR_MULT_YELLOW
             grid_step_aktif = round(max(GRID_STEP_MIN_PCT, min(GRID_STEP_MAX_YELLOW_PCT, step_atr)), 4)
@@ -2254,7 +2254,8 @@ def analisa_teknikal_lengkap_pasar(harga_idr_map):
 
         grid_lolos, grid_gagal = [], []
         (grid_lolos if h4_tidak_crash else grid_gagal).append(f"4H:{lampu_4h}(Syarat:!=MERAH)")
-        (grid_lolos if struktur_ok else grid_gagal).append(f"Tren:15M={m15['rezim']}/1H={h1['rezim']}(Syarat:UP/SW_UP)")
+        syarat_tren_lbl = "15M:UP/SW_UP & 1H:!=DN" if lampu_4h == "HIJAU" else "UP/SW_UP"
+        (grid_lolos if struktur_ok else grid_gagal).append(f"Tren:15M={m15['rezim']}/1H={h1['rezim']}(Syarat:{syarat_tren_lbl})")
         (grid_lolos if tidak_pucuk else grid_gagal).append(
             f"JarakEMA20:{jarak_dari_ema20_15m_pct*100:+.2f}%(Max:+{GRID_MAX_DIST_EMA20_15M_PCT*100:.2f}%)"
         )
