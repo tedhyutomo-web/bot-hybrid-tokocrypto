@@ -16,7 +16,7 @@ permissions:
 jobs:
   run-hybrid-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 9
 
     steps:
       - name: 1. Ambil Kode & Memori Terakhir Bot dari Repository
@@ -49,6 +49,7 @@ jobs:
           python bot_grid_ai_tokocrypto_24_7.py
 
       - name: 4. Simpan Memori Posisi Aktif (bot_state_tokocrypto.json) agar Bot Tidak Lupa
+        if: always()
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
