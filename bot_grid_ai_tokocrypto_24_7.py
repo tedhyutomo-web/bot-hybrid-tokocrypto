@@ -117,7 +117,11 @@ SWING_MAX_SLOTS_BEARISH = 0            # Blokir total entry Mini Swing baru saat
 
 SWING_MAX_SPREAD_PCT = 0.0030          # Dilonggarkan ke 0.30% (aman karena entry MOC di Bid)
 SWING_MIN_OBP = 0.50                   # Jadi penambah skor & ranking (bukan pemblokir mutlak)
-SWING_MIN_CONFIRM_SCORE = 3            # Minimal lulus 3 dari 5 poin konfirmasi (Dual-Trigger 30m/15m + Order Book)
+SWING_MIN_CONFIRM_SCORE = 3            # Cadangan kompatibilitas (sistem utama memakai Confluence Score 10 Poin)
+SWING_GRADE_A_MIN_SCORE = 8            # Grade A: >= 8/10 poin (risiko normal 1.00x, cap 50%)
+SWING_GRADE_B_MIN_SCORE = 6            # Grade B: 6-7/10 poin (risiko 0.65x, cap 35%, lantai aman Rp32rb)
+SWING_GRADE_B_RISK_MULT = 0.65         # Pengali risiko Grade B (otomatis skala seiring naiknya modal)
+SWING_GRADE_B_MAX_CONC = 0.35          # Cap konsentrasi Grade B (35% ekuitas)
 SWING_MIN_DEPTH_2PCT_IDR = 800000000.0
 SWING_MAX_INACTIVE_SEC = 900.0
 
@@ -2663,12 +2667,45 @@ def analisa_teknikal_mini_swing(
 
     btc_4h_chg = ((c4h_b[-1] - c4h_b[-2]) / c4h_b[-2]) if c4h_b[-2] > 0 else 0.0
     hasil["rezim"] = rezim
+    dist_btc_ema50_hdr = ((c4h_b[-1] - ema50_4h_b) / ema50_4h_b * 100.0) if ema50_4h_b > 0 else 0.0
+    btc_no_crash_hdr = (btc_4h_chg > -0.015) and not (c4h_b[-1] < c4h_b[-2] < c4h_b[-3] and btc_4h_chg < -0.010)
+    if not btc_no_crash_hdr:
+        btc_status_hdr = "CRASH"
+        btc_sebab_hdr = f"Drop {btc_4h_chg*100:+.2f}%"
+    elif rezim == "BEARISH_DOWN":
+        btc_status_hdr = "BEARISH"
+        btc_sebab_hdr = "1D<EMA50 & 4H Turun"
+    elif rezim == "BULLISH":
+        if c4h_b[-1] > ema50_4h_b:
+            btc_status_hdr, btc_sebab_hdr = "OK", "Bullish di atas EMA50"
+        else:
+            btc_status_hdr, btc_sebab_hdr = "LEMAH", f"DistEMA50 {dist_btc_ema50_hdr:+.2f}% <= 0%"
+    else:
+        if adx_4h_b < 20.0:
+            if c4h_b[-1] >= ema50_4h_b * 0.980:
+                btc_status_hdr, btc_sebab_hdr = "OK", "Sideways Datar Aman"
+            else:
+                btc_status_hdr, btc_sebab_hdr = "LEMAH", f"DistEMA50 {dist_btc_ema50_hdr:+.2f}% < -2.0%"
+        else:
+            sebab_list = []
+            if c4h_b[-1] < ema50_4h_b * 0.985:
+                sebab_list.append(f"DistEMA50 {dist_btc_ema50_hdr:+.2f}%<-1.5%")
+            if pdi_4h_b < mdi_4h_b * 0.85:
+                sebab_list.append(f"+DI({pdi_4h_b})<0.85x-DI({mdi_4h_b})")
+            if not sebab_list:
+                btc_status_hdr, btc_sebab_hdr = "OK", "Sideways-Up Kondusif"
+            else:
+                btc_status_hdr, btc_sebab_hdr = "LEMAH", ", ".join(sebab_list)
+
     hasil["btc_info"] = {
         "rezim": rezim,
         "close_1d": c1d_b[-1], "ema50_1d": round(ema50_1d_b, 0), "ema200_1d": round(ema200_1d_b, 0),
         "adx_4h": adx_4h_b, "pdi_4h": pdi_4h_b, "mdi_4h": mdi_4h_b,
         "chop_4h": chop_4h_b, "er_4h": er_4h_b,
-        "btc_4h_chg_pct": round(btc_4h_chg * 100.0, 2)
+        "btc_4h_chg_pct": round(btc_4h_chg * 100.0, 2),
+        "dist_ema50_4h_pct": round(dist_btc_ema50_hdr, 2),
+        "btc_4h_status": btc_status_hdr,
+        "btc_4h_sebab": btc_sebab_hdr
     }
 
     # Cek ulang apakah aturan rezim membolehkan beli koin baru; jika tidak, panggil API koin watch saja!
@@ -2731,78 +2768,71 @@ def analisa_teknikal_mini_swing(
         alasan_wait = "OK"
         low_3bar_4h = min(l4[-3:])
 
-        # Parameter bersama (didefinisikan di luar if agar sinkron 100% dgn log sw_lolos/sw_gagal)
+        # Parameter bersama (Hard Gate 4H + 7 Poin Konteks 4H)
+        dist_btc_ema50_pct = ((c4h_b[-1] - ema50_4h_b) / ema50_4h_b * 100.0) if ema50_4h_b > 0 else 0.0
         btc_tidak_crash = (btc_4h_chg > -0.015) and not (c4h_b[-1] < c4h_b[-2] < c4h_b[-3] and btc_4h_chg < -0.010)
         if adx_4h_b < 20.0:
             btc_sideways_up_ok = btc_tidak_crash and (c4h_b[-1] >= ema50_4h_b * 0.980)
         else:
             btc_sideways_up_ok = btc_tidak_crash and (c4h_b[-1] >= ema50_4h_b * 0.985) and (pdi_4h_b >= mdi_4h_b * 0.85)
+        btc_bull_ok = btc_tidak_crash and (c4h_b[-1] > ema50_4h_b)
 
+        tidak_breakdown_besar = not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80)
         max_pb_dist_pct = min(0.024, max(0.018, 0.85 * atr_4h_pct))
         ref_mid_4h = max(ema20_4h, bb_mid_4h)
 
+        sentuh_support = (low_3bar_4h <= bb_lo_4h * 1.010) or (low_3bar_4h <= dc_lo_4h * 1.010)
+        rsi_oversold_3bar = any((r is not None and r < 38.0) for r in rsi_4h_s[-3:]) and (rsi_4h < 46.0)
+        jalur_support_up = btc_tidak_crash and sentuh_support and (c4[-1] <= bb_mid_4h) and rsi_oversold_3bar
+
+        # Hitung 7 Poin Konteks 4H secara kumulatif
+        if rezim == "BULLISH":
+            p_btc = 1 if btc_bull_ok else 0
+            p_ema50 = 1 if (c4[-1] > ema50_4h) else 0
+            p_slope = 1 if ema50_4h_stabil_naik else 0
+            p_struk = 1 if (higher_low_4h or rs_info["above_ema20"]) else 0
+            p_rs = 1 if rs_info["above_ema20"] else 0
+            p_rsi = 1 if (38.0 <= rsi_4h <= 60.0) else 0
+            zona_pb_ok = (low_3bar_4h <= ema20_4h * 1.010) and (c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct))
+            p_pb = 1 if zona_pb_ok else 0
+            anti_pucuk_4h = c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct + 0.015)
+        else:
+            p_btc = 1 if btc_sideways_up_ok else 0
+            p_ema50 = 1 if ((c4[-1] >= ema50_4h * 0.985) or jalur_support_up) else 0
+            p_slope = 1 if ema50_4h_stabil_naik else 0
+            p_struk = 1 if (higher_low_4h or rs_info["above_ema20"] or sentuh_support) else 0
+            p_rs = 1 if rs_info["above_ema20"] else 0
+            p_rsi = 1 if ((38.0 <= rsi_4h <= 60.0) or rsi_oversold_3bar) else 0
+            zona_pb_ok = (low_3bar_4h <= ref_mid_4h * 1.010) and (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct))
+            p_pb = 1 if (zona_pb_ok or jalur_support_up) else 0
+            anti_pucuk_4h = (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct + 0.015)) or jalur_support_up
+
+        skor_4h = p_btc + p_ema50 + p_slope + p_struk + p_rs + p_rsi + p_pb
+
+        # Evaluasi Hard Gate 4H + Pra-Filter Skor 4H >= 5/7 (maks 2 syarat konteks meleset)
         if boleh_scan_semua and (coin not in koin_watch_set) and atr_ok:
-            if rezim == "BULLISH":
-                pullback_zona = (
-                    (low_3bar_4h <= ema20_4h * 1.010)
-                    and (c4[-1] >= ema50_4h * 0.995)
-                    and (c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct))
-                )
-                if (c4[-1] > ema50_4h) and rs_info["above_ema20"] and pullback_zona and (38.0 <= rsi_4h <= 60.0):
+            if not btc_tidak_crash:
+                alasan_wait = f"BTC4H_Crash({btc_4h_chg*100:+.1f}%)"
+            elif not tidak_breakdown_besar:
+                alasan_wait = "VolDump4H"
+            elif not anti_pucuk_4h:
+                alasan_wait = "Overextended4H"
+            elif rezim == "BULLISH":
+                if skor_4h >= 5:
                     setup_4h_ok = True
                     setup_label = "BULL_PULLBACK"
                 else:
-                    if c4[-1] <= ema50_4h:
-                        alasan_wait = "Alt4H<=EMA50"
-                    elif not rs_info["above_ema20"]:
-                        alasan_wait = "RS_Lemah"
-                    elif not pullback_zona:
-                        alasan_wait = "LuarZonaPB"
-                    else:
-                        alasan_wait = f"RSI4H({rsi_4h:.1f})!=38-60"
+                    alasan_wait = f"Skor4H:{skor_4h}/7(<5)"
             elif rezim == "SIDEWAYS":
-                tidak_breakdown_besar = not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80)
-
-                # JALUR 1: SIDEWAYS-UP PULLBACK (Bug >EMA50 diperbaiki, konsisten >= -1.50% EMA50)
-                bias_uptrend_4h = (
-                    btc_sideways_up_ok
-                    and (c4[-1] >= ema50_4h * 0.985)
-                    and ema50_4h_stabil_naik
-                    and (higher_low_4h or rs_info["above_ema20"])
-                )
-                pullback_mid = (
-                    bias_uptrend_4h
-                    and (low_3bar_4h <= ref_mid_4h * 1.010)
-                    and (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct))
-                    and (38.0 <= rsi_4h <= 60.0)
-                    and rs_info["above_ema20"]
-                )
-
-                # JALUR 2: SIDEWAYS RANGE BOUNCE (Bebas dr syarat >= EMA50, aktif saat oversold dekat support)
-                sentuh_support = (low_3bar_4h <= bb_lo_4h * 1.010) or (low_3bar_4h <= dc_lo_4h * 1.010)
-                rsi_oversold_3bar = any((r is not None and r < 38.0) for r in rsi_4h_s[-3:]) and (rsi_4h < 46.0)
-                jalur_support_up = btc_tidak_crash and sentuh_support and (c4[-1] <= bb_mid_4h) and rsi_oversold_3bar
-
-                if tidak_breakdown_besar and (pullback_mid or jalur_support_up):
+                if jalur_support_up:
                     setup_4h_ok = True
-                    setup_label = "SIDEWAYS_UP_PULLBACK" if pullback_mid else "SIDEWAYS_RANGE_BOUNCE"
+                    setup_label = "SIDEWAYS_RANGE_BOUNCE"
+                    skor_4h = max(skor_4h, 5)
+                elif skor_4h >= 5:
+                    setup_4h_ok = True
+                    setup_label = "SIDEWAYS_UP_PULLBACK"
                 else:
-                    if not tidak_breakdown_besar:
-                        alasan_wait = "VolDump4H"
-                    elif not btc_sideways_up_ok and not jalur_support_up:
-                        alasan_wait = "BTC4H_Lemah"
-                    elif c4[-1] < ema50_4h * 0.985:
-                        alasan_wait = "Alt4H<EMA50&NoSup"
-                    elif not ema50_4h_stabil_naik:
-                        alasan_wait = "EMA50_Turun"
-                    elif not (higher_low_4h or rs_info["above_ema20"]):
-                        alasan_wait = "NoHL&RS"
-                    elif not rs_info["above_ema20"]:
-                        alasan_wait = "RS_Lemah&NoSup"
-                    elif not (38.0 <= rsi_4h <= 60.0):
-                        alasan_wait = f"RSI4H({rsi_4h:.1f})_Luar"
-                    else:
-                        alasan_wait = "LuarZonaPB/Sup"
+                    alasan_wait = f"Skor4H:{skor_4h}/7(<5)"
         elif coin in koin_watch_set:
             setup_label = "WATCH_HOLD"
             alasan_wait = "HOLD"
@@ -2816,25 +2846,30 @@ def analisa_teknikal_mini_swing(
         dist_ema50_pct = ((c4[-1] - ema50_4h) / ema50_4h * 100.0) if ema50_4h > 0 else 0.0
         slope_ema50_pct = ((ema50_4h - ema50_4h_prev4) / ema50_4h_prev4 * 100.0) if ema50_4h_prev4 > 0 else 0.0
         (sw_lolos if atr_ok else sw_gagal).append(f"ATR4H:{atr_4h_pct*100:.1f}%(Target:1.3-4.5%)")
+        (sw_lolos if tidak_breakdown_besar else sw_gagal).append(f"Vol4H:{vol_ratio_4h:.1f}x(AntiDump<1.8x)")
 
         if rezim == "SIDEWAYS":
-            (sw_lolos if btc_sideways_up_ok else sw_gagal).append(f"BTC4H:{'OK' if btc_sideways_up_ok else 'Lemah'}")
-            (sw_lolos if dist_ema50_pct >= -1.50 else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:-1.50%)")
-            (sw_lolos if ema50_4h_stabil_naik else sw_gagal).append(f"ArahEMA50:{slope_ema50_pct:+.2f}%(Min:-0.30%)")
-            (sw_lolos if (higher_low_4h or rs_info["above_ema20"]) else sw_gagal).append("Struktur:HL/RS")
-            (sw_lolos if not (c4[-1] < o4[-1] and vol_ratio_4h >= 1.80) else sw_gagal).append(f"Vol4H:{vol_ratio_4h:.1f}x(AntiDump<1.8x)")
-            (sw_lolos if rs_info["above_ema20"] else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if rs_info['above_ema20'] else 'Lemah'}(Target:>EMA20)")
-            (sw_lolos if (38.0 <= rsi_4h <= 60.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
+            (sw_lolos if btc_sideways_up_ok else sw_gagal).append(
+                f"BTC4H:{'OK' if btc_sideways_up_ok else 'Lemah'}(Dist:{dist_btc_ema50_pct:+.1f}%,Chg:{btc_4h_chg*100:+.1f}%)"
+            )
+            (sw_lolos if p_ema50 == 1 else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:-1.50%)")
+            (sw_lolos if p_slope == 1 else sw_gagal).append(f"ArahEMA50:{slope_ema50_pct:+.2f}%(Min:-0.30%)")
+            (sw_lolos if p_struk == 1 else sw_gagal).append("Struktur:HL/RS")
+            (sw_lolos if p_rs == 1 else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if p_rs == 1 else 'Lemah'}(Target:>EMA20)")
+            (sw_lolos if p_rsi == 1 else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
             dist_mid_pct = ((c4[-1] - ref_mid_4h) / ref_mid_4h * 100.0) if ref_mid_4h > 0 else 0.0
-            zona_pb_ok = (low_3bar_4h <= ref_mid_4h * 1.010) and (c4[-1] <= ref_mid_4h * (1.0 + max_pb_dist_pct))
-            (sw_lolos if zona_pb_ok else sw_gagal).append(f"JarakPB:{dist_mid_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
+            (sw_lolos if p_pb == 1 else sw_gagal).append(f"JarakPB:{dist_mid_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
         elif rezim == "BULLISH":
-            (sw_lolos if c4[-1] > ema50_4h else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:>0%)")
-            (sw_lolos if rs_info["above_ema20"] else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if rs_info['above_ema20'] else 'Lemah'}(Target:>EMA20)")
-            (sw_lolos if (38.0 <= rsi_4h <= 60.0) else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
+            (sw_lolos if btc_bull_ok else sw_gagal).append(
+                f"BTC4H:{'OK' if btc_bull_ok else 'Lemah'}(Dist:{dist_btc_ema50_pct:+.1f}%,Chg:{btc_4h_chg*100:+.1f}%)"
+            )
+            (sw_lolos if p_ema50 == 1 else sw_gagal).append(f"HargaVsEMA50:{dist_ema50_pct:+.2f}%(Min:>0%)")
+            (sw_lolos if p_slope == 1 else sw_gagal).append(f"ArahEMA50:{slope_ema50_pct:+.2f}%(Min:-0.30%)")
+            (sw_lolos if p_struk == 1 else sw_gagal).append("Struktur:HL/RS")
+            (sw_lolos if p_rs == 1 else sw_gagal).append(f"RS_vs_BTC:{'Kuat' if p_rs == 1 else 'Lemah'}(Target:>EMA20)")
+            (sw_lolos if p_rsi == 1 else sw_gagal).append(f"RSI4H:{rsi_4h:.1f}(Target:38-60)")
             dist_ema20_pct = ((c4[-1] - ema20_4h) / ema20_4h * 100.0) if ema20_4h > 0 else 0.0
-            zona_bull_ok = (low_3bar_4h <= ema20_4h * 1.010) and (c4[-1] <= ema20_4h * (1.0 + max_pb_dist_pct))
-            (sw_lolos if zona_bull_ok else sw_gagal).append(f"JarakEMA20:{dist_ema20_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
+            (sw_lolos if p_pb == 1 else sw_gagal).append(f"JarakEMA20:{dist_ema20_pct:+.2f}%(Max:+{max_pb_dist_pct*100:.2f}%)")
 
         if (not setup_4h_ok) and (not sw_gagal):
             sw_gagal.append(f"Alasan:{alasan_wait}")
@@ -2855,10 +2890,11 @@ def analisa_teknikal_mini_swing(
             s30 = trig_30m["skor"]
             s15 = trig_15m["skor"]
             selaras_30m_15m = (s30 >= 1) and (s15 >= 1)
-            bonus_konfluensi = 1 if (s30 >= 2 and s15 >= 2) else 0
-            skor_tf = min(4, max(s30, s15) + bonus_konfluensi) if selaras_30m_15m else 0
+            konfluensi_kuat = (s30 >= 2 and s15 >= 2) or (max(s30, s15) >= 3)
+            # 30m/15m menyumbang 0..2 poin (+1 selaras, +1 konfluensi kuat)
+            skor_tf = (1 + (1 if konfluensi_kuat else 0)) if selaras_30m_15m else 0
 
-            if selaras_30m_15m and skor_tf >= (SWING_MIN_CONFIRM_SCORE - 1):
+            if selaras_30m_15m:
                 ob_info = cek_mikrostruktur_orderbook_indodax(coin, order_size_idr=order_size_ref_idr)
                 if ob_info["best_bid"] > 0:
                     harga_bid = ob_info["best_bid"]
@@ -2866,8 +2902,19 @@ def analisa_teknikal_mini_swing(
             else:
                 ob_info["alasan"] = f"Trigger 30m({s30})/15m({s15}) belum selaras"
 
-        skor_konfirmasi = skor_tf + (1 if ob_info.get("obp_ok") else 0)
-        trigger_mtf_ok = bool(selaras_30m_15m and skor_konfirmasi >= SWING_MIN_CONFIRM_SCORE)
+        # Total Confluence Score (Maks 10 Poin = 7 Konteks 4H + 2 Timing 30m/15m + 1 OBP)
+        skor_timing = skor_tf + (1 if ob_info.get("obp_ok") else 0)
+        skor_total = min(10, skor_4h + skor_timing) if (setup_4h_ok and selaras_30m_15m) else skor_4h
+        skor_konfirmasi = skor_total
+
+        if setup_4h_ok and selaras_30m_15m and skor_total >= SWING_GRADE_A_MIN_SCORE:
+            entry_grade = "A"
+        elif setup_4h_ok and selaras_30m_15m and skor_total >= SWING_GRADE_B_MIN_SCORE:
+            entry_grade = "B"
+        else:
+            entry_grade = "WAIT"
+
+        trigger_mtf_ok = bool(selaras_30m_15m and entry_grade in ("A", "B"))
 
 # Hitung Resisten Struktural 4H (SIDEWAYS: range ceiling | BULLISH: hanya zona kuat / mayor)
         nearest_res_4h = 0.0
@@ -2932,7 +2979,11 @@ def analisa_teknikal_mini_swing(
             "vol_ratio_15m": trig_15m["vol_ratio"],
             "setup_4h_ok": setup_4h_ok,
             "trigger_1h_ok": trigger_mtf_ok,
+            "skor_4h": skor_4h,
+            "skor_timing": skor_timing,
+            "skor_total": skor_total,
             "skor_konfirmasi": skor_konfirmasi,
+            "entry_grade": entry_grade,
             "ob_info": ob_info,
             "siap_entry": bool(setup_4h_ok and trigger_mtf_ok and ob_info["ok"])
         }
@@ -2990,23 +3041,28 @@ def hitung_parameter_entry_dan_sizing_swing(info_k, swing_equity_idr, swing_free
     if l_net <= 0:
         return None, "Kalkulasi risiko bersih tidak valid"
 
-    # 2. Sizing Modal & Penentuan Partial vs Single-Tranche
+    # 2. Sizing Modal (Grade A = 1.00x / Cap 50% | Grade B = 0.65x / Cap 35%, Lantai Rp32rb Otomatis Skala)
+    entry_grade = str(info_k.get("entry_grade", "A")).upper()
+    if cb_half_size and entry_grade != "A":
+        return None, f"CB Half-Size aktif: hanya izinkan Grade A (kandidat Grade {entry_grade})"
+
+    grade_risk_mult = 1.00 if entry_grade == "A" else SWING_GRADE_B_RISK_MULT
+    grade_max_conc = SWING_MAX_SINGLE_CONCENTRATION if entry_grade == "A" else SWING_GRADE_B_MAX_CONC
+
     r_acct = SWING_RISK_BULLISH if rezim == "BULLISH" else SWING_RISK_SIDEWAYS
-    r_eff = r_acct * float(info_k["atr_risk_mult"]) * (0.50 if cb_half_size else 1.0)
+    r_eff = r_acct * float(info_k["atr_risk_mult"]) * grade_risk_mult * (0.50 if cb_half_size else 1.0)
     c_pos_ideal = (swing_equity_idr * r_eff) / max(1e-6, l_net)
-    c_pos_max_conc = swing_equity_idr * SWING_MAX_SINGLE_CONCENTRATION
+    c_pos_max_conc = swing_equity_idr * grade_max_conc
     c_pos = min(c_pos_ideal, c_pos_max_conc, swing_free_idr)
 
     min_order_base = float(pairs_meta.get(WATCHLIST_COINS[coin]["v2_symbol"], {}).get("trade_min_base_currency", MIN_LIMIT_ORDER_INDODAX_IDR))
     min_aman = max(MIN_NEW_BUY_ALLOCATION_IDR, min_order_base * 1.15)
     if c_pos < min_aman:
         if cb_half_size:
-            skor_k = int(info_k.get("skor_konfirmasi", 0))
-            if rezim != "BULLISH" or skor_k < 4:
-                return None, f"CB Half-Size aktif (Ideal Rp{c_pos_ideal:,.0f}): skip {rezim} / Skor {skor_k}<4"
-        if min(c_pos_max_conc, swing_free_idr) >= min_aman:
-            c_pos = min_aman
-        elif c_pos_max_conc < min_aman and swing_free_idr >= min_aman:
+            skor_k = int(info_k.get("skor_total", info_k.get("skor_konfirmasi", 0)))
+            if rezim != "BULLISH" or skor_k < SWING_GRADE_A_MIN_SCORE:
+                return None, f"CB Half-Size aktif (Ideal Rp{c_pos_ideal:,.0f}): skip {rezim} / Skor {skor_k}/10"
+        if swing_free_idr >= min_aman:
             c_pos = min_aman
         else:
             return None, f"Dana Swing bebas Rp{swing_free_idr:,.0f} < minimal aman Rp{min_aman:,.0f}"
@@ -3646,10 +3702,11 @@ def kelola_siklus_mini_swing(state, analisa_swing, vault_info, dompet_asli, harg
         )
         if apakah_order_sukses(res_buy):
             oid_b = str(res_buy.get("orderId"))
+            g_tag = str(kand.get("entry_grade", "A")).upper()
             state["swing_pending_entries"].append({
                 "coin": kand["coin"],
                 "rezim": rezim,
-                "setup_label": kand["setup_label"],
+                "setup_label": f"{kand['setup_label']}_G{g_tag}",
                 "buy_oid": oid_b,
                 "entry_price_idr": plan["entry_price_idr"],
                 "sl_price_idr": plan["sl_price_idr"],
@@ -3668,9 +3725,11 @@ def kelola_siklus_mini_swing(state, analisa_swing, vault_info, dompet_asli, harg
             ada_aksi = True
             # Catatan: baru antre beli (belum terbeli), jadi HANYA masuk log_sw (konsol), TIDAK masuk log_tx (Sheets)
             log_sw.append(
-                f"🚀 [SWING ANTRE MOC BELI | {rezim} - {kand['setup_label']}] {kand['coin']} @ Rp{plan['entry_price_idr']:,} "
+                f"🚀 [SWING ANTRE MOC BELI | {rezim} - {kand['setup_label']} | GRADE {g_tag}] {kand['coin']} @ Rp{plan['entry_price_idr']:,} "
                 f"(Modal:Rp{plan['capital_idr']:,.0f} | SL:Rp{plan['sl_price_idr']:,} | TP1:Rp{plan['tp1_price_idr']:,} | "
-                f"TP2:Rp{plan['tp2_price_idr']:,} | NetRRR:{plan['net_rrr']}:1 | Res:{plan.get('res_action', 'OPEN_SKY')} | Skor:{kand.get('skor_konfirmasi', 0)}/5 (30m:{kand.get('skor_30m', 0)}/15m:{kand.get('skor_15m', 0)}) | OBP:{kand.get('ob_info', {}).get('obp', 0.5):.2f} | RS20:{kand['rs_info']['roc_20']*100:+.2f}%)"
+                f"TP2:Rp{plan['tp2_price_idr']:,} | NetRRR:{plan['net_rrr']}:1 | Res:{plan.get('res_action', 'OPEN_SKY')} | "
+                f"Skor:{kand.get('skor_total', 0)}/10 [4H:{kand.get('skor_4h', 0)}/7 + 30m:{kand.get('skor_30m', 0)}/15m:{kand.get('skor_15m', 0)} + OB] | "
+                f"OBP:{kand.get('ob_info', {}).get('obp', 0.5):.2f} | RS20:{kand['rs_info']['roc_20']*100:+.2f}%)"
             )
         else:
             log_sw.append(f"⚠️ [SWING MOC DITOLAK {kand['coin']}] {res_buy} (Tidak pernah kejar Market Buy).")
@@ -3689,6 +3748,9 @@ def cek_apakah_butuh_pengawasan_intensif(state, analisa_swing=None, harga_live_m
         alasan.append("FORCE_CONTINUOUS_WATCH aktif")
     if state.get("swing_pending_entries"):
         alasan.append(f"{len(state['swing_pending_entries'])} order MOC Mini Swing menunggu terisi")
+
+    if state.get("swing_positions"):
+        alasan.append(f"Jaga ketat 60s aktif ({len(state['swing_positions'])} posisi Mini Swing terbuka - anti flash dump)")
 
     for pos in state.get("swing_positions", []):
         coin = pos["coin"]
@@ -3836,6 +3898,33 @@ def buat_kesimpulan_patroli_dinamis(state, peta_analisa, harga_idr_map=None, ana
         rekap_wr_total = f"Belum ada transaksi selesai pd periode {label_periode_wr}"
         rekap_wr_koin = "-"
 
+    swing_bln = [
+        m for m in state.get("swing_trade_history", [])
+        if ts_mulai_wr <= float(m.get("ts", 0.0)) < ts_akhir_wr
+    ]
+
+    def _fmt_rekap_grade(items, label_g):
+        if not items:
+            return f"{label_g}: 0 trade"
+        w_list = [x for x in items if float(x.get("pnl_idr", 0.0)) >= 0.0]
+        l_list = [x for x in items if float(x.get("pnl_idr", 0.0)) < 0.0]
+        wr_g = (len(w_list) / float(len(items))) * 100.0
+        aw_g = (sum(float(x.get("pnl_pct", 0.0)) for x in w_list) / len(w_list)) if w_list else 0.0
+        al_g = (sum(float(x.get("pnl_pct", 0.0)) for x in l_list) / len(l_list)) if l_list else 0.0
+        net_g = sum(float(x.get("pnl_idr", 0.0)) for x in items)
+        return f"{label_g}: {len(w_list)}W/{len(l_list)}L (WR {wr_g:.0f}%, +{aw_g:.2f}%/{al_g:.2f}%, Net Rp{net_g:+,.0f})"
+
+    if swing_bln:
+        ga_items = [m for m in swing_bln if str(m.get("setup", "")).upper().endswith("_GA")]
+        gb_items = [m for m in swing_bln if str(m.get("setup", "")).upper().endswith("_GB")]
+        gl_items = [m for m in swing_bln if not str(m.get("setup", "")).upper().endswith(("_GA", "_GB"))]
+        bagian_grade = [_fmt_rekap_grade(ga_items, "Grade A"), _fmt_rekap_grade(gb_items, "Grade B")]
+        if gl_items:
+            bagian_grade.append(_fmt_rekap_grade(gl_items, "Lainnya"))
+        rekap_wr_grade = " | ".join(bagian_grade)
+    else:
+        rekap_wr_grade = f"Belum ada transaksi Mini Swing pd periode {label_periode_wr}"
+
     mem_grid_bln = [
         m for m in state.get("grid_experience_memory", [])
         if ts_mulai_wr <= float(m.get("ts", 0.0)) < ts_akhir_wr
@@ -3854,6 +3943,7 @@ def buat_kesimpulan_patroli_dinamis(state, peta_analisa, harga_idr_map=None, ana
         f"   -> Mode Recovery Balik Modal: {status_rec_str}\n"
         f"   -> Win Rate Bulanan [{label_periode_wr}] (Total Bot): {rekap_wr_total}\n"
         f"   -> Win Rate Bulanan [{label_periode_wr}] (Per Koin): {rekap_wr_koin}\n"
+        f"   -> Win Rate Mini Swing [{label_periode_wr}] (Grade A vs B): {rekap_wr_grade}\n"
         f"   -> Log Siklus Grid Bulanan [{label_periode_wr}]: {rekap_grid_bln}\n"
         f"   -> Koin SIAP ENTRY Grid ({len(koin_siap_beli)} koin): {', '.join(koin_siap_beli) or 'Belum ada (tunggu struktur & area value)'}"
     )
@@ -3936,28 +4026,41 @@ def buat_kesimpulan_patroli_dinamis(state, peta_analisa, harga_idr_map=None, ana
                 radar_sw.append(f"{ck_s}: MAINT")
             elif vk_s.get("setup_4h_ok"):
                 ob_msg = vk_s.get("ob_info", {}).get("alasan", "-")
-                status_entry = "SIAP_ENTRY" if vk_s.get("siap_entry") else "TERTAHAN_TRIGGER/OB"
+                g_lbl = vk_s.get("entry_grade", "WAIT")
+                status_entry = f"SIAP_ENTRY [GRADE {g_lbl}]" if vk_s.get("siap_entry") else "TERTAHAN_TRIGGER/OB"
+                s_no = " | ".join(vk_s.get("sw_gagal", [])) or "-"
                 radar_sw.append(
                     f"{ck_s}: {status_entry} [{vk_s.get('setup_label')}] "
-                    f"(30m:{vk_s.get('skor_30m', 0)}/15m:{vk_s.get('skor_15m', 0)} | Skor:{vk_s.get('skor_konfirmasi', 0)}/5 | OB:{ob_msg})"
+                    f"(Skor:{vk_s.get('skor_total', 0)}/10 [4H:{vk_s.get('skor_4h', 0)}/7 | 30m:{vk_s.get('skor_30m', 0)}/15m:{vk_s.get('skor_15m', 0)}] | OB:{ob_msg} | Minus4H:{s_no})"
                 )
             else:
                 s_ok = " | ".join(vk_s.get("sw_lolos", [])) or "-"
                 s_no = " | ".join(vk_s.get("sw_gagal", [])) or "-"
                 radar_sw.append(
-                    f"{ck_s}: WAIT\n"
+                    f"{ck_s}: WAIT (Skor4H:{vk_s.get('skor_4h', 0)}/7)\n"
                     f"         ✅ LOLOS : {s_ok}\n"
                     f"         ❌ GAGAL : {s_no}"
                 )
         radar_sw_str = "\n       - ".join(radar_sw) if radar_sw else "Belum ada data 4H"
 
+        if btc_sw and "adx_4h" in btc_sw:
+            btc_4h_line = (
+                f"Status:{btc_sw.get('btc_4h_status', '-')} ({btc_sw.get('btc_4h_sebab', '-')}) | "
+                f"DistEMA50:{float(btc_sw.get('dist_ema50_4h_pct', 0.0)):+.2f}% | "
+                f"Chg4H:{float(btc_sw.get('btc_4h_chg_pct', 0.0)):+.2f}% | "
+                f"ADX:{btc_sw.get('adx_4h', '-')} (+DI:{btc_sw.get('pdi_4h', '-')}/-DI:{btc_sw.get('mdi_4h', '-')}) | "
+                f"CHOP:{btc_sw.get('chop_4h', '-')} | ER:{btc_sw.get('er_4h', '-')}"
+            )
+        else:
+            btc_4h_line = "Mode Watch-Only / Skip Scan (tidak tarik OHLCV BTC)"
+
         info_swing_md = (
-            f"Rezim: {rezim_sw} (BTC ADX4H:{btc_sw.get('adx_4h', '-')}, CHOP:{btc_sw.get('chop_4h', '-')}) | "
+            f"Rezim: {rezim_sw} | BTC 4H: {btc_4h_line} | "
             f"Aktif: {jml_pos_sw} Pos, Pending MOC: {jml_pend_sw}"
         )
         detail_diagnosa_koin.append(
-            f"   * [MODE 2: MINI SWING NON-BTC | Rezim:{rezim_sw} | BTC 4H ADX:{btc_sw.get('adx_4h', '-')} CHOP:{btc_sw.get('chop_4h', '-')}] "
-            f"Aktif:{jml_pos_sw} | Pending MOC:{jml_pend_sw}\n"
+            f"   * [MODE 2: MINI SWING NON-BTC | Rezim:{rezim_sw}] Aktif:{jml_pos_sw} | Pending MOC:{jml_pend_sw}\n"
+            f"     🧭 Pembaca BTC 4H : {btc_4h_line}\n"
             f"     Radar Altcoin:\n       - {radar_sw_str}"
         )
         for pos in state.get("swing_positions", []):
@@ -4010,6 +4113,7 @@ def buat_kesimpulan_patroli_dinamis(state, peta_analisa, harga_idr_map=None, ana
                 f"- **Log Siklus Grid Bulanan [{label_periode_wr}]:** {rekap_grid_bln}\n"
                 f"- **Win Rate Bulanan [{label_periode_wr}] (Total Bot):** {rekap_wr_total}\n"
                 f"- **Win Rate Bulanan [{label_periode_wr}] (Per Koin):** {rekap_wr_koin}\n"
+                f"- **Win Rate Mini Swing [{label_periode_wr}] (Grade A vs B):** {rekap_wr_grade}\n"
                 f"- **Mode Recovery:** {status_rec_str}\n\n"
                 f"```text\n{teks_final}\n```\n"
             )
