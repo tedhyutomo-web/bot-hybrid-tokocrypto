@@ -115,7 +115,7 @@ SWING_MAX_SLOTS_BULLISH = 2
 SWING_MAX_SLOTS_SIDEWAYS = 1           # Sideways fokus 1 altcoin terbaik saja (redam risiko korelasi)
 SWING_MAX_SLOTS_BEARISH = 0            # Blokir total entry Mini Swing baru saat rezim BEARISH_DOWN
 
-SWING_MAX_SPREAD_PCT = 0.0065          # Dilonggarkan ke 0.65% (aman krn entry MOC di Bid, anti-blokir saat mulai naik)
+SWING_MAX_SPREAD_PCT = 0.0050          # Dilonggarkan ke 0.50% (aman krn entry MOC di Bid, anti-blokir saat mulai naik)
 SWING_MIN_OBP = 0.50                   # Jadi penambah skor & ranking (bukan pemblokir mutlak)
 SWING_MIN_CONFIRM_SCORE = 3            # Cadangan kompatibilitas (sistem utama memakai Confluence Score 10 Poin)
 SWING_GRADE_A_MIN_SCORE = 8            # Grade A: >= 8/10 poin (risiko normal 1.00x, cap 50%)
